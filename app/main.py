@@ -1,13 +1,14 @@
 import logging
 import time
 from contextlib import asynccontextmanager
+from itertools import combinations
 from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException, Request, Depends
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
-from app.config import setup_logging, validate_required_settings, get_settings
+from app.config import setup_logging, validate_required_settings, get_settings, normalize_drug_name
 from app.data_fetch import fetch_drug_data_fda
 from app.data_store import (
     save_drug_postgres, 
@@ -17,10 +18,12 @@ from app.data_store import (
     get_db, 
     Drug,
     get_engine,
-    get_mongo_client
+    get_mongo_client,
+    get_interaction
 )
-from app.llm_integration import get_drug_recommendations
+from app.llm_integration import get_drug_recommendations, gpt_enrich
 from app.vector_search import search_similar_articles, init_qdrant_collection, get_qdrant_client
+from app.seed_interactions import load_seed_if_empty
 
 settings = get_settings()
 setup_logging(settings.LOG_LEVEL)
@@ -38,6 +41,18 @@ async def lifespan(app: FastAPI):
     app.state.qdrant_client = get_qdrant_client()
     
     init_db(app.state.db_engine)
+    
+    # Load seed drug interactions if table is empty
+    try:
+        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=app.state.db_engine)
+        db = SessionLocal()
+        try:
+            load_seed_if_empty(db)
+        finally:
+            db.close()
+    except Exception as e:
+        logger.warning(f"Could not load seed interactions: {e}")
+    
     try:
         init_qdrant_collection()
     except Exception as e:
@@ -83,38 +98,78 @@ class SearchRequest(BaseModel):
 @app.post("/check_interactions")
 def check_interactions(request: DrugListRequest, db: Session = Depends(get_db)):
     """
-    Endpoint analysing drug interactions in 'drug_list'.
+    Endpoint analyzing drug interactions between all pairs of drugs in 'drug_list'.
+    - Normalizes drug names for consistent matching
+    - Checks all pairs using combinations (2 at a time)
+    - For known pairs: returns severity, description, source, confidence, recommendation
+    - For unknown pairs: returns nulls with a warning
+    - Known pairs are enriched with GPT recommendations (if API key available)
     """
     if not request.drug_list:
         return {
-            "drug": None,
-            "description": "",
-            "recommendations": "Brak leków w zapytaniu",
-            "storage_warning": None
+            "results": [],
+            "warning": "Brak leków w zapytaniu"
         }
-
-    drug_name = request.drug_list[0]
-
-    raw_data = fetch_drug_data_fda(drug_name)
-    try:
-        description = raw_data["results"][0].get("description", [""])[0]
-    except (IndexError, KeyError):
-        description = ""
-
-    storage_warning = None
-    try:
-        save_drug_postgres(db, drug_name, description)
-    except StorageWarning as e:
-        logger.warning(f"Storage warning (graceful degradation): {e}")
-        storage_warning = str(e)
-
-    recommendations = get_drug_recommendations(request.drug_list, description)
-
+    
+    # Normalize all drug names
+    normalized_drugs = [normalize_drug_name(d) for d in request.drug_list]
+    unique_drugs = list(dict.fromkeys(normalized_drugs))  # preserve order, remove duplicates
+    
+    if len(unique_drugs) < 2:
+        return {
+            "results": [],
+            "warning": "Potrzeba co najmniej dwóch różnych leków do sprawdzenia interakcji"
+        }
+    
+    results = []
+    unknown_pairs_warning = None
+    
+    # Check all pairs
+    for drug1, drug2 in combinations(unique_drugs, 2):
+        interaction = get_interaction(db, drug1, drug2)
+        
+        if interaction:
+            # Known pair - get GPT enriched recommendation
+            interaction_data = {
+                "severity": interaction.severity,
+                "description": interaction.description,
+                "recommendation": interaction.recommendation,
+                "source": interaction.source
+            }
+            
+            gpt_recommendation, confidence = gpt_enrich(
+                [drug1, drug2],
+                interaction_data,
+                api_key=settings.OPENAI_API_KEY if settings.OPENAI_API_KEY else None
+            )
+            
+            results.append({
+                "pair": [drug1, drug2],
+                "severity": interaction.severity,
+                "description": interaction.description,
+                "source": interaction.source,
+                "confidence": confidence,
+                "recommendation": gpt_recommendation if confidence == "high" else interaction.recommendation,
+                "warning": None
+            })
+        else:
+            # Unknown pair - return nulls with warning
+            if not unknown_pairs_warning:
+                unknown_pairs_warning = "Niektóre pary leków nie zostały znalezione w bazie danych"
+            
+            results.append({
+                "pair": [drug1, drug2],
+                "severity": None,
+                "description": None,
+                "source": None,
+                "confidence": None,
+                "recommendation": None,
+                "warning": f"Brak danych o interakcji między '{drug1}' i '{drug2}'. Skontaktuj się z lekarzem lub farmaceutą."
+            })
+    
     return {
-        "drug": drug_name,
-        "description": description,
-        "recommendations": recommendations,
-        "storage_warning": storage_warning
+        "results": results,
+        "warning": unknown_pairs_warning
     }
 
 
