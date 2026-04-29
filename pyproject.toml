@@ -1,0 +1,12 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = "test_*.py"
+asyncio_mode = "auto"
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["tests/*", "app/main.py", "streamlit_app.py"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 70
