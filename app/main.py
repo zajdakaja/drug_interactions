@@ -1,21 +1,50 @@
 import logging
 import time
-
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from contextlib import asynccontextmanager
 from typing import List, Optional
 
-from config import setup_logging, validate_required_settings, get_settings
-from data_fetch import fetch_drug_data_fda
-from data_store import save_drug_postgres, save_article_mongo, StorageWarning
-from llm_integration import get_drug_recommendations
-from vector_search import search_similar_articles
+from fastapi import FastAPI, HTTPException, Request, Depends
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
-setup_logging(get_settings().LOG_LEVEL)
+from app.config import setup_logging, validate_required_settings, get_settings
+from app.data_fetch import fetch_drug_data_fda
+from app.data_store import (
+    save_drug_postgres, 
+    save_article_mongo, 
+    StorageWarning, 
+    init_db, 
+    get_db, 
+    Drug,
+    engine,
+    mongo_client
+)
+from app.llm_integration import get_drug_recommendations
+from app.vector_search import search_similar_articles, init_qdrant_collection
+
+settings = get_settings()
+setup_logging(settings.LOG_LEVEL)
 logger = logging.getLogger(__name__)
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    logger.info("Starting up...")
+    validate_required_settings()
+    init_db()
+    try:
+        init_qdrant_collection()
+    except Exception as e:
+        logger.warning(f"Could not initialize Qdrant collection: {e}")
+    
+    yield
+    
+    # Shutdown
+    logger.info("Shutting down...")
+    engine.dispose()
+    mongo_client.close()
+
+app = FastAPI(lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -49,10 +78,6 @@ class SearchRequest(BaseModel):
 def check_interactions(request: DrugListRequest):
     """
     Endpoint analysing drug interactions in 'drug_list'.
-    1) Retrieves data from the FDA for the first drug (example).
-    2) Saves the description to Postgres.
-    3) Calls GPT for recommendations.
-    4) Returns JSON with description, recommendations, and optional storage_warning.
     """
     if not request.drug_list:
         return {
@@ -91,15 +116,14 @@ def check_interactions(request: DrugListRequest):
 def save_article(req: ArticleRequest):
     """
     Endpoint to save an article in MongoDB (collection 'articles').
-    Returns the ID of the saved document.
     """
     article_text = req.article_text.strip()
     if not article_text:
         return {"inserted_id": None, "error": "Blank article text"}
 
     try:
-        save_article_mongo(article_text)
-        return {"inserted_id": "Saved", "error": None}
+        inserted_id = save_article_mongo(article_text)
+        return {"inserted_id": inserted_id, "error": None}
     except StorageWarning as e:
         logger.warning(f"Storage warning: {e}")
         return {"inserted_id": None, "error": str(e)}
@@ -109,36 +133,19 @@ def save_article(req: ArticleRequest):
 def search_articles(req: SearchRequest):
     """
     Endpoint for vector search (e.g. in Qdrant).
-    Returns a list of articles in order of similarity.
     """
     results = search_similar_articles(req.query, limit=req.limit)
     return results
 
 
 @app.get("/list_drugs")
-def list_drugs():
+def list_drugs(db: Session = Depends(get_db)):
     """
     Endpoint to retrieve all drugs from the 'drugs' table in Postgres.
-    Returns a list of JSON objects.
     """
-    import psycopg2
-    from psycopg2.extras import RealDictCursor
-    from data_store import get_postgres_config
-
-    config = get_postgres_config()
-    rows = []
     try:
-        with psycopg2.connect(**config) as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT id, drug_name, interactions FROM drugs ORDER BY id DESC")
-                rows = cur.fetchall()
-        return rows
-    except psycopg2.OperationalError as e:
-        logger.error(f"PostgreSQL connection error: {e}")
-        raise HTTPException(
-            status_code=503,
-            detail="Usługa bazy danych jest tymczasowo niedostępna."
-        )
+        drugs = db.query(Drug).order_by(Drug.id.desc()).all()
+        return drugs
     except Exception as e:
         logger.error(f"PostgreSQL error: {e}")
         raise HTTPException(
@@ -149,5 +156,4 @@ def list_drugs():
 
 if __name__ == "__main__":
     import uvicorn
-    validate_required_settings()
     uvicorn.run(app, host="0.0.0.0", port=8000)

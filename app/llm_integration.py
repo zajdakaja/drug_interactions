@@ -1,7 +1,8 @@
 import logging
 import openai
+from fastapi import HTTPException
 
-from config import get_settings
+from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -18,12 +19,7 @@ def get_openai_api_key() -> str:
 def get_drug_recommendations(drug_list, interactions):
     """
     Build a prompt and send it to GPT for drug interaction recommendations.
-    
-    Raises:
-        HTTPException(503): When GPT service is unavailable or API key is missing.
     """
-    from fastapi import HTTPException
-    
     prompt = f"""
     You are a medical assistant. You analyse drug interactions: {drug_list}.
     Description of interactions:
@@ -35,6 +31,7 @@ def get_drug_recommendations(drug_list, interactions):
         api_key = get_openai_api_key()
         openai.api_key = api_key
         
+        # Note: openai version in requirements.txt is 0.28
         response = openai.ChatCompletion.create(
             model="gpt-4o-mini",
             messages=[{"role": "user", "content": prompt}],
@@ -43,10 +40,8 @@ def get_drug_recommendations(drug_list, interactions):
         return response.choices[0].message.content.strip()
     except ValueError as e:
         logger.error(f"OpenAI configuration error: {e}")
-        raise HTTPException(
-            status_code=503,
-            detail="Usługa AI jest tymczasowo niedostępna z powodu błędu konfiguracji."
-        )
+        # Return a fallback message instead of raising HTTPException to allow graceful degradation
+        return "Analiza AI jest niedostępna (brak klucza API)."
     except Exception as e:
         logger.error(f"GPT-4 call error: {e}")
         raise HTTPException(

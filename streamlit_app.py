@@ -4,7 +4,7 @@ import requests
 import streamlit as st
 from dotenv import load_dotenv
 
-from config import get_settings, setup_logging
+from app.config import get_settings, setup_logging
 
 load_dotenv()
 setup_logging(get_settings().LOG_LEVEL)
