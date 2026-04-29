@@ -5,6 +5,38 @@ from typing import Optional
 from pydantic import BaseSettings, Field
 
 
+DRUG_NAME_ALIASES = {
+    # Polish brand names -> canonical names
+    "polopiryna": "aspirin",
+    "nurofen": "ibuprofen",
+    "apap": "paracetamol",
+    "panadol": "paracetamol",
+    "efferalgan": "paracetamol",
+    "crocin": "paracetamol",
+    "ibuprom": "ibuprofen",
+    "ibum": "ibuprofen",
+    # English brand names -> canonical
+    "advil": "ibuprofen",
+    "motrin": "ibuprofen",
+    "tylenol": "paracetamol",
+    # Common misspellings/variants
+    "aspirine": "aspirin",
+    "ibuprofene": "ibuprofen",
+    "warfarian": "warfarin",
+    "metformine": "metformin",
+}
+
+
+def normalize_drug_name(name: str) -> str:
+    """
+    Normalize a drug name for consistent matching.
+    - Lowercase and strip whitespace
+    - Apply alias mapping to canonical names
+    """
+    normalized = name.lower().strip()
+    return DRUG_NAME_ALIASES.get(normalized, normalized)
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 

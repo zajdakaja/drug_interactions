@@ -1,7 +1,7 @@
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import Column, Integer, String, create_engine, text
+from sqlalchemy import Column, Integer, String, create_engine, text, UniqueConstraint
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import QueuePool
@@ -20,6 +20,21 @@ class Drug(Base):
     id = Column(Integer, primary_key=True, index=True)
     drug_name = Column(String, unique=True, index=True)
     interactions = Column(String)
+
+
+class DrugInteraction(Base):
+    """Model for drug-drug interactions."""
+    __tablename__ = "drug_interactions"
+    id = Column(Integer, primary_key=True, index=True)
+    drug1_name = Column(String, index=True)
+    drug2_name = Column(String, index=True)
+    severity = Column(String)
+    description = Column(String)
+    recommendation = Column(String)
+    source = Column(String, default="manual_seed")
+    __table_args__ = (
+        UniqueConstraint('drug1_name', 'drug2_name', name='uix_drug_pair'),
+    )
 
 # SQLAlchemy setup
 def get_engine(settings):
@@ -102,3 +117,45 @@ def save_article_mongo(mongo_client, article_text: str):
     except Exception as e:
         logger.warning(f"MongoDB error: {e}")
         raise StorageWarning(f"Błąd podczas zapisywania do MongoDB: {e}")
+
+
+def get_known_pairs(db: Session) -> List[Tuple[str, str]]:
+    """
+    Get all known drug interaction pairs from the database.
+    Returns list of (drug1_name, drug2_name) tuples.
+    """
+    try:
+        interactions = db.query(DrugInteraction).all()
+        return [(i.drug1_name, i.drug2_name) for i in interactions]
+    except Exception as e:
+        logger.warning(f"Error fetching known pairs: {e}")
+        return []
+
+
+def get_interaction(db: Session, drug1: str, drug2: str) -> Optional[DrugInteraction]:
+    """
+    Find a drug interaction between drug1 and drug2.
+    Checks both orderings since interactions are bidirectional.
+    """
+    try:
+        interaction = db.query(DrugInteraction).filter(
+            ((DrugInteraction.drug1_name == drug1) & (DrugInteraction.drug2_name == drug2)) |
+            ((DrugInteraction.drug1_name == drug2) & (DrugInteraction.drug2_name == drug1))
+        ).first()
+        return interaction
+    except Exception as e:
+        logger.warning(f"Error fetching interaction for {drug1}+{drug2}: {e}")
+        return None
+
+
+def seed_interaction_if_empty(db: Session) -> bool:
+    """
+    Check if drug_interactions table is empty.
+    Returns True if empty (needs seeding), False otherwise.
+    """
+    try:
+        count = db.query(DrugInteraction).count()
+        return count == 0
+    except Exception as e:
+        logger.warning(f"Error checking seed status: {e}")
+        return False

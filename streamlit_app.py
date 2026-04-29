@@ -14,6 +14,18 @@ settings = get_settings()
 API_URL = settings.API_URL
 
 
+def get_severity_color(severity: str) -> str:
+    """Return color based on severity level."""
+    severity_lower = severity.lower() if severity else ""
+    if severity_lower == "high":
+        return "🔴"
+    elif severity_lower == "moderate":
+        return "🟡"
+    elif severity_lower == "low":
+        return "🟢"
+    return "⚪"
+
+
 def main():
     st.title("Drug Interaction Analysis - Prototype")
 
@@ -28,32 +40,76 @@ def main():
     if choice == "Check drug interactions":
         st.subheader("Section: Check drug interactions")
 
-        drugs_input = st.text_input("Give the names of the drugs, separated by commas.", value="Ibuprofen, Aspirin")
+        drugs_input = st.text_area(
+            "Enter drug names (one per line or comma-separated):",
+            value="Aspirin\nIbuprofen\nWarfarin"
+        )
+        
+        st.caption("💡 Supports Polish names (np. polopiryna, nurofen, apap) and brand names")
 
-        if st.button("Check"):
-            drug_list = [d.strip() for d in drugs_input.split(",") if d.strip()]
+        if st.button("Check Interactions"):
+            drug_list = [d.strip() for d in drugs_input.replace(",", "\n").split("\n") if d.strip()]
 
-            payload = {"drug_list": drug_list}
-            try:
-                response = requests.post(f"{API_URL}/check_interactions", json=payload)
-                if response.status_code == 200:
-                    data = response.json()
-                    st.write("**Drug (first on the list)**:", data.get("drug"))
-                    st.write("**Description (from FDA or other source)**:", data.get("description", "No description"))
-                    st.write("**AI recommendations**:", data.get("recommendations", "No recommendations"))
+            if len(drug_list) < 2:
+                st.warning("⚠️ Please enter at least 2 drugs to check for interactions.")
+            else:
+                payload = {"drug_list": drug_list}
+                try:
+                    response = requests.post(f"{API_URL}/check_interactions", json=payload, timeout=30)
+                    if response.status_code == 200:
+                        data = response.json()
+                        results = data.get("results", [])
+                        
+                        if not results:
+                            st.info("No interactions to display.")
+                        else:
+                            # Show overall warning if any pairs not found
+                            if data.get("warning"):
+                                st.warning(f"⚠️ {data['warning']}")
+                            
+                            st.subheader(f"Found {len(results)} drug pair(s)")
+                            
+                            for result in results:
+                                pair = result.get("pair", [])
+                                severity = result.get("severity")
+                                severity_emoji = get_severity_color(severity)
+                                
+                                st.markdown("---")
+                                st.markdown(f"### {severity_emoji} **{pair[0].title()} + {pair[1].title()}**")
+                                
+                                if severity:
+                                    st.markdown(f"**Severity:** {severity.upper()}")
+                                
+                                if result.get("description"):
+                                    st.markdown(f"**Description:** {result['description']}")
+                                
+                                if result.get("recommendation"):
+                                    confidence = result.get("confidence", "low")
+                                    if confidence == "high":
+                                        st.markdown(f"**AI Recommendation:** {result['recommendation']}")
+                                        st.caption("🤖 Enhanced by AI analysis")
+                                    else:
+                                        st.markdown(f"**Recommendation:** {result['recommendation']}")
+                                
+                                if result.get("warning"):
+                                    st.warning(result["warning"])
+                                
+                                source = result.get("source")
+                                if source:
+                                    st.caption(f"Source: {source}")
                     
-                    if data.get("storage_warning"):
-                        st.warning(f"⚠️ {data.get('storage_warning')}")
-                elif response.status_code == 503:
-                    error_data = response.json()
-                    st.error(f"Błąd {response.status_code} – {error_data.get('detail', 'Usługa niedostępna')}")
-                else:
-                    st.error(f"Error {response.status_code} – interaction could not be tested.")
-            except requests.exceptions.ConnectionError:
-                st.error("Nie można połączyć się z serwerem API. Upewnij się, że backend działa.")
-            except Exception as e:
-                logger.error(f"Error occurred: {e}")
-                st.error(f"An error occurred: {e}")
+                    elif response.status_code == 503:
+                        error_data = response.json()
+                        st.error(f"Błąd {response.status_code} – {error_data.get('detail', 'Usługa niedostępna')}")
+                    else:
+                        st.error(f"Error {response.status_code} – interaction could not be tested.")
+                except requests.exceptions.ConnectionError:
+                    st.error("Nie można połączyć się z serwerem API. Upewnij się, że backend działa.")
+                except requests.exceptions.Timeout:
+                    st.error("Przekroczono limit czasu oczekiwania. Spróbuj ponownie.")
+                except Exception as e:
+                    logger.error(f"Error occurred: {e}")
+                    st.error(f"An error occurred: {e}")
 
     elif choice == "Add article to MongoDB":
         st.subheader("Section: Add article to MongoDB")
