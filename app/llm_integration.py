@@ -1,5 +1,6 @@
 import logging
 import openai
+import json
 from typing import Dict, List, Optional, Tuple
 from fastapi import HTTPException
 
@@ -116,3 +117,87 @@ def gpt_enrich(
         logger.warning(f"GPT enrichment failed for {drug1}+{drug2}: {e}")
         fallback = interaction_data.get('recommendation', 'Konsultacja z lekarzem zalecana.')
         return f"{fallback} (Analiza AI niedostępna)", "low"
+
+
+def gpt_enrich_education(
+    drug1: str,
+    drug2: str,
+    severity: Optional[str],
+    description: Optional[str],
+    source: str
+) -> Optional[Dict[str, str]]:
+    """
+    Enrich drug interaction with detailed education fields using GPT.
+    
+    Args:
+        drug1: First drug name (normalized)
+        drug2: Second drug name (normalized)
+        severity: Interaction severity (high/moderate/low)
+        description: Interaction description
+        source: Source of data ('rxnorm', 'manual_seed')
+    
+    Returns:
+        Dict with keys: mechanism, clinical_significance, patient_advice, source_url
+        or None if GPT call fails.
+    """
+    prompt = f"""
+You are a medical assistant specializing in drug interactions. Provide educational information about the interaction between {drug1} and {drug2}.
+
+Return a JSON object with the following structure:
+{{
+    "mechanism": "Explain how these drugs interact at the pharmacological level",
+    "clinical_significance": "Describe the clinical importance and what to monitor",
+    "patient_advice": "Practical advice for the patient (2-3 sentences)",
+    "source_url": "https://rxnav.nlm.nih.gov/REST/interaction/list.json?names={drug1}|{drug2}"
+}}
+
+Interaction details:
+- Severity: {severity or 'unknown'}
+- Description: {description or 'No description available'}
+- Source: {source}
+
+IMPORTANT: 
+- Return ONLY the JSON object, no additional text
+- If you cannot provide accurate information, return null values
+- The patient_advice should be practical and actionable
+"""
+
+    try:
+        api_key = get_openai_api_key()
+        openai.api_key = api_key
+        
+        response = openai.ChatCompletion.create(
+            model="gpt-4o-mini",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.3,
+            max_tokens=400
+        )
+        
+        content = response.choices[0].message.content.strip()
+        
+        # Try to parse as JSON
+        try:
+            # Handle potential markdown code blocks
+            if content.startswith("```"):
+                lines = content.split("\n")
+                content = "\n".join(lines[1:-1])  # Remove first and last line
+            result = json.loads(content)
+            
+            # Validate required keys
+            required_keys = ["mechanism", "clinical_significance", "patient_advice", "source_url"]
+            if all(key in result for key in required_keys):
+                logger.info(f"GPT education enrichment successful for {drug1}+{drug2}")
+                return result
+            else:
+                logger.warning(f"GPT response missing required keys for {drug1}+{drug2}")
+                return None
+        except json.JSONDecodeError as e:
+            logger.warning(f"Failed to parse GPT response as JSON for {drug1}+{drug2}: {e}")
+            return None
+    
+    except ValueError as e:
+        logger.warning(f"OpenAI configuration error during education enrichment: {e}")
+        return None
+    except Exception as e:
+        logger.warning(f"GPT education enrichment failed for {drug1}+{drug2}: {e}")
+        return None

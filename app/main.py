@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import setup_logging, validate_required_settings, get_settings, normalize_drug_name
-from app.data_fetch import fetch_drug_data_fda
+from app.data_fetch import fetch_drug_data_fda, fetch_rxnorm_interactions
 from app.data_store import (
     save_drug_postgres, 
     save_article_mongo, 
@@ -19,9 +19,14 @@ from app.data_store import (
     Drug,
     get_engine,
     get_mongo_client,
-    get_interaction
+    get_interaction,
+    get_cached_interaction,
+    is_cache_valid,
+    save_rxnorm_result,
+    save_no_data_cache,
+    InteractionCache
 )
-from app.llm_integration import get_drug_recommendations, gpt_enrich
+from app.llm_integration import get_drug_recommendations, gpt_enrich, gpt_enrich_education
 from app.vector_search import search_similar_articles, init_qdrant_collection, get_qdrant_client
 from app.seed_interactions import load_seed_if_empty
 
@@ -99,11 +104,17 @@ class SearchRequest(BaseModel):
 def check_interactions(request: DrugListRequest, db: Session = Depends(get_db)):
     """
     Endpoint analyzing drug interactions between all pairs of drugs in 'drug_list'.
-    - Normalizes drug names for consistent matching
-    - Checks all pairs using combinations (2 at a time)
-    - For known pairs: returns severity, description, source, confidence, recommendation
-    - For unknown pairs: returns nulls with a warning
-    - Known pairs are enriched with GPT recommendations (if API key available)
+    
+    Algorithm:
+    1. Normalize all drug names
+    2. For each pair:
+       a. Check cache (InteractionCache) for existing data
+       b. If cache hit and valid: use cached data
+       c. If cache miss: fetch from RxNorm API
+       d. If RxNorm has data: save to cache, use result
+       e. If no RxNorm data: save no_data cache entry, return warning
+    3. For all known interactions (rxnorm or manual_seed source):
+       enrich with GPT education fields (mechanism, clinical_significance, patient_advice)
     """
     if not request.drug_list:
         return {
@@ -122,54 +133,104 @@ def check_interactions(request: DrugListRequest, db: Session = Depends(get_db)):
         }
     
     results = []
-    unknown_pairs_warning = None
     
-    # Check all pairs
     for drug1, drug2 in combinations(unique_drugs, 2):
-        interaction = get_interaction(db, drug1, drug2)
+        # Step 1: Check cache
+        cached = get_cached_interaction(db, drug1, drug2)
         
-        if interaction:
-            # Known pair - get GPT enriched recommendation
-            interaction_data = {
-                "severity": interaction.severity,
-                "description": interaction.description,
-                "recommendation": interaction.recommendation,
-                "source": interaction.source
-            }
+        if cached and is_cache_valid(cached.cached_at, cached.source):
+            # Cache hit - use cached data
+            source = cached.source
             
-            gpt_recommendation, confidence = gpt_enrich(
-                [drug1, drug2],
-                interaction_data,
-                api_key=settings.OPENAI_API_KEY if settings.OPENAI_API_KEY else None
-            )
-            
-            results.append({
-                "pair": [drug1, drug2],
-                "severity": interaction.severity,
-                "description": interaction.description,
-                "source": interaction.source,
-                "confidence": confidence,
-                "recommendation": gpt_recommendation if confidence == "high" else interaction.recommendation,
-                "warning": None
-            })
+            if source in ('rxnorm', 'manual_seed'):
+                # Has real interaction data - enrich with GPT education
+                education = gpt_enrich_education(
+                    drug1, drug2,
+                    cached.severity,
+                    cached.description,
+                    source
+                )
+                results.append({
+                    "pair": [drug1, drug2],
+                    "severity": cached.severity,
+                    "description": cached.description,
+                    "source": source,
+                    "confidence": cached.confidence,
+                    "education": education,
+                    "warning": None
+                })
+            else:
+                # no_data entry
+                results.append({
+                    "pair": [drug1, drug2],
+                    "severity": None,
+                    "description": None,
+                    "source": source,
+                    "confidence": None,
+                    "education": None,
+                    "warning": f"Brak zweryfikowanych danych o interakcji między '{drug1}' i '{drug2}'. Skontaktuj się z lekarzem lub farmaceutą."
+                })
         else:
-            # Unknown pair - return nulls with warning
-            if not unknown_pairs_warning:
-                unknown_pairs_warning = "Niektóre pary leków nie zostały znalezione w bazie danych"
+            # Cache miss - fetch from RxNorm
+            rxnorm_data = fetch_rxnorm_interactions(drug1, drug2)
             
-            results.append({
-                "pair": [drug1, drug2],
-                "severity": None,
-                "description": None,
-                "source": None,
-                "confidence": None,
-                "recommendation": None,
-                "warning": f"Brak danych o interakcji między '{drug1}' i '{drug2}'. Skontaktuj się z lekarzem lub farmaceutą."
-            })
+            if rxnorm_data and rxnorm_data.get('severity'):
+                # RxNorm found interaction data
+                severity = rxnorm_data['severity']
+                description = rxnorm_data['description']
+                
+                # Save to cache
+                save_rxnorm_result(db, drug1, drug2, severity, description, "medium")
+                
+                # Enrich with GPT education
+                education = gpt_enrich_education(drug1, drug2, severity, description, "rxnorm")
+                
+                results.append({
+                    "pair": [drug1, drug2],
+                    "severity": severity,
+                    "description": description,
+                    "source": "rxnorm",
+                    "confidence": "medium",
+                    "education": education,
+                    "warning": None
+                })
+            else:
+                # No RxNorm data - check if we have manual_seed data
+                manual_interaction = get_interaction(db, drug1, drug2)
+                
+                if manual_interaction:
+                    # Use manual seed data
+                    education = gpt_enrich_education(
+                        drug1, drug2,
+                        manual_interaction.severity,
+                        manual_interaction.description,
+                        "manual_seed"
+                    )
+                    results.append({
+                        "pair": [drug1, drug2],
+                        "severity": manual_interaction.severity,
+                        "description": manual_interaction.description,
+                        "source": "manual_seed",
+                        "confidence": "high",
+                        "education": education,
+                        "warning": None
+                    })
+                else:
+                    # No data available - save no_data cache
+                    save_no_data_cache(db, drug1, drug2)
+                    results.append({
+                        "pair": [drug1, drug2],
+                        "severity": None,
+                        "description": None,
+                        "source": None,
+                        "confidence": None,
+                        "education": None,
+                        "warning": f"Brak zweryfikowanych danych o interakcji między '{drug1}' i '{drug2}'. Skontaktuj się z lekarzem lub farmaceutą."
+                    })
     
     return {
         "results": results,
-        "warning": unknown_pairs_warning
+        "warning": None
     }
 
 

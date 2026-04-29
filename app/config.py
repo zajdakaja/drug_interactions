@@ -6,24 +6,52 @@ from pydantic import BaseSettings, Field
 
 
 DRUG_NAME_ALIASES = {
-    # Polish brand names -> canonical names
+    # Polish OTC brand names -> canonical names
     "polopiryna": "aspirin",
+    "aspirin": "aspirin",
     "nurofen": "ibuprofen",
+    "ibuprom": "ibuprofen",
+    "ibum": "ibuprofen",
+    "metafen": "ibuprofen",
     "apap": "paracetamol",
     "panadol": "paracetamol",
     "efferalgan": "paracetamol",
     "crocin": "paracetamol",
-    "ibuprom": "ibuprofen",
-    "ibum": "ibuprofen",
+    "kido": "paracetamol",
+    "gripex": "paracetamol",
+    "calpol": "paracetamol",
+    "voltaren": "diclofenac",
+    "olfen": "diclofenac",
+    "diclac": "diclofenac",
+    "mig": "ibuprofen",
+    "metaflex": "ibuprofen",
+    "ibiaxz": "ibuprofen",
+    "no-spa": "drotaverine",
+    "drotaweryna": "drotaverine",
+    "buscopan": "hyoscine",
+    "omet": "omeprazole",
+    "ontrol": "omeprazole",
+    "gastrix": "omeprazole",
+    "ranigast": "ranitidine",
+    "zantac": "ranitidine",
     # English brand names -> canonical
     "advil": "ibuprofen",
     "motrin": "ibuprofen",
     "tylenol": "paracetamol",
+    "excedrin": "aspirin",
     # Common misspellings/variants
     "aspirine": "aspirin",
     "ibuprofene": "ibuprofen",
+    "paracetamole": "paracetamol",
+    "acetaminophen": "paracetamol",
     "warfarian": "warfarin",
     "metformine": "metformin",
+    "lisinopril": "lisinopril",
+    "simvastatin": "simvastatin",
+    "omeprazol": "omeprazole",
+    "clopidogrel": "clopidogrel",
+    "sertraline": "sertraline",
+    "tramadol": "tramadol",
 }
 
 
