@@ -1,30 +1,29 @@
-# Includes code for integration into a large language model (e.g. GPT-4 via the OpenAI API).
-
-import os
-import json
+import logging
 import openai
 
-def load_api_key():
-    # Get path to parent directory
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    file_path = os.path.join(base_dir, "env", "api_key.json")
-    
-    try:
-        with open(file_path, "r") as f:
-            data = json.load(f)
-        return data["api_key"]
-    except FileNotFoundError:
-        print(f"File not found: {file_path}")
-        raise
-    except KeyError:
-        print("Key ‘api_key’ not found in JSON file.")
-        raise
+from config import get_settings
 
-api_key = load_api_key()
-openai.api_key = api_key
+logger = logging.getLogger(__name__)
 
-# The main function that builds the prompt (text command) and sends the query to the GPT.
+
+def get_openai_api_key() -> str:
+    """Get OpenAI API key lazily from settings."""
+    settings = get_settings()
+    api_key = settings.OPENAI_API_KEY
+    if not api_key:
+        raise ValueError("OPENAI_API_KEY is not configured. Please set it in the .env file.")
+    return api_key
+
+
 def get_drug_recommendations(drug_list, interactions):
+    """
+    Build a prompt and send it to GPT for drug interaction recommendations.
+    
+    Raises:
+        HTTPException(503): When GPT service is unavailable or API key is missing.
+    """
+    from fastapi import HTTPException
+    
     prompt = f"""
     You are a medical assistant. You analyse drug interactions: {drug_list}.
     Description of interactions:
@@ -33,12 +32,24 @@ def get_drug_recommendations(drug_list, interactions):
     """
 
     try:
+        api_key = get_openai_api_key()
+        openai.api_key = api_key
+        
         response = openai.ChatCompletion.create(
             model="gpt-4o-mini",
             messages=[{"role": "user", "content": prompt}],
             temperature=0.7
         )
         return response.choices[0].message.content.strip()
+    except ValueError as e:
+        logger.error(f"OpenAI configuration error: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="Usługa AI jest tymczasowo niedostępna z powodu błędu konfiguracji."
+        )
     except Exception as e:
-        print(f"GPT-4 callout error: {e}")
-        return "Recommendation generation error."
+        logger.error(f"GPT-4 call error: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="Analiza interakcji leków jest tymczasowo niedostępna. Spróbuj ponownie później."
+        )
