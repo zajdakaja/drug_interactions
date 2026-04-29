@@ -1,6 +1,6 @@
 import pytest
 from unittest.mock import MagicMock
-from app.llm_integration import get_drug_recommendations, get_openai_api_key
+from app.llm_integration import get_drug_recommendations, get_openai_api_key, gpt_enrich_education
 
 def test_get_drug_recommendations_success(mocker):
     # Mock get_openai_api_key to avoid ValueError
@@ -38,3 +38,85 @@ def test_get_openai_api_key_success(mocker):
     mocker.patch("app.llm_integration.get_settings", return_value=mock_settings)
     
     assert get_openai_api_key() == "valid_key"
+
+def test_gpt_enrich_education_success(mocker):
+    """Test successful GPT education enrichment."""
+    # Mock get_openai_api_key to avoid ValueError
+    mocker.patch("app.llm_integration.get_openai_api_key", return_value="test_key")
+    
+    # Mock openai.ChatCompletion.create
+    mock_response = MagicMock()
+    mock_response.choices = [MagicMock()]
+    mock_response.choices[0].message.content = '''{
+        "mechanism": "NSAIDs inhibit prostaglandin synthesis",
+        "clinical_significance": "May increase risk of GI bleeding",
+        "patient_advice": "Take with food. Report any stomach pain.",
+        "source_url": "https://rxnav.nlm.nih.gov/REST/interaction/list.json?names=aspirin|ibuprofen"
+    }'''
+    mocker.patch("openai.ChatCompletion.create", return_value=mock_response)
+    
+    result = gpt_enrich_education(
+        drug1="aspirin",
+        drug2="ibuprofen",
+        severity="moderate",
+        description="Increased risk of GI bleeding",
+        source="rxnorm"
+    )
+    
+    assert result is not None
+    assert result["mechanism"] == "NSAIDs inhibit prostaglandin synthesis"
+    assert result["clinical_significance"] == "May increase risk of GI bleeding"
+    assert result["patient_advice"] == "Take with food. Report any stomach pain."
+    assert "rxnav.nlm.nih.gov" in result["source_url"]
+
+def test_gpt_enrich_education_no_api_key(mocker):
+    """Test GPT education enrichment when no API key is configured."""
+    mocker.patch("app.llm_integration.get_openai_api_key", side_effect=ValueError("No API Key"))
+    
+    result = gpt_enrich_education(
+        drug1="aspirin",
+        drug2="ibuprofen",
+        severity="moderate",
+        description="Increased risk of GI bleeding",
+        source="rxnorm"
+    )
+    
+    assert result is None
+
+def test_gpt_enrich_education_invalid_json(mocker):
+    """Test GPT education enrichment when response is not valid JSON."""
+    mocker.patch("app.llm_integration.get_openai_api_key", return_value="test_key")
+    
+    mock_response = MagicMock()
+    mock_response.choices = [MagicMock()]
+    mock_response.choices[0].message.content = "This is not JSON"
+    mocker.patch("openai.ChatCompletion.create", return_value=mock_response)
+    
+    result = gpt_enrich_education(
+        drug1="aspirin",
+        drug2="ibuprofen",
+        severity="moderate",
+        description="Increased risk of GI bleeding",
+        source="rxnorm"
+    )
+    
+    assert result is None
+
+def test_gpt_enrich_education_missing_keys(mocker):
+    """Test GPT education enrichment when response lacks required keys."""
+    mocker.patch("app.llm_integration.get_openai_api_key", return_value="test_key")
+    
+    mock_response = MagicMock()
+    mock_response.choices = [MagicMock()]
+    mock_response.choices[0].message.content = '{"mechanism": "test", "clinical_significance": "test"}'
+    mocker.patch("openai.ChatCompletion.create", return_value=mock_response)
+    
+    result = gpt_enrich_education(
+        drug1="aspirin",
+        drug2="ibuprofen",
+        severity="moderate",
+        description="Increased risk of GI bleeding",
+        source="rxnorm"
+    )
+    
+    assert result is None
