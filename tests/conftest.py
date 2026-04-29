@@ -29,9 +29,11 @@ def db_session():
     transaction.rollback()
     connection.close()
 
+from fastapi import Request
+
 @pytest.fixture
 def client(db_session):
-    def override_get_db():
+    def override_get_db(request: Request):
         try:
             yield db_session
         finally:
@@ -39,6 +41,10 @@ def client(db_session):
     
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as c:
+        # Mock app state clients
+        c.app.state.db_engine = MagicMock()
+        c.app.state.mongo_client = MagicMock()
+        c.app.state.qdrant_client = MagicMock()
         yield c
     app.dependency_overrides.clear()
 
@@ -48,7 +54,7 @@ def mock_qdrant(mocker):
 
 @pytest.fixture
 def mock_mongo(mocker):
-    return mocker.patch("app.data_store.mongo_client")
+    return mocker.patch("app.data_store.get_mongo_client")
 
 @pytest.fixture
 def mock_fda(mocker):

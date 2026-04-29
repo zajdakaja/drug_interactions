@@ -5,7 +5,7 @@ asyncio_mode = "auto"
 
 [tool.coverage.run]
 source = ["app"]
-omit = ["tests/*", "app/main.py", "streamlit_app.py"]
+omit = ["tests/*", "streamlit_app.py"]
 
 [tool.coverage.report]
 show_missing = true

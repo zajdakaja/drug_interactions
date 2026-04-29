@@ -16,11 +16,11 @@ from app.data_store import (
     init_db, 
     get_db, 
     Drug,
-    engine,
-    mongo_client
+    get_engine,
+    get_mongo_client
 )
 from app.llm_integration import get_drug_recommendations
-from app.vector_search import search_similar_articles, init_qdrant_collection
+from app.vector_search import search_similar_articles, init_qdrant_collection, get_qdrant_client
 
 settings = get_settings()
 setup_logging(settings.LOG_LEVEL)
@@ -31,7 +31,13 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting up...")
     validate_required_settings()
-    init_db()
+    
+    # Initialize pools
+    app.state.db_engine = get_engine(settings)
+    app.state.mongo_client = get_mongo_client(settings)
+    app.state.qdrant_client = get_qdrant_client()
+    
+    init_db(app.state.db_engine)
     try:
         init_qdrant_collection()
     except Exception as e:
@@ -41,8 +47,8 @@ async def lifespan(app: FastAPI):
     
     # Shutdown
     logger.info("Shutting down...")
-    engine.dispose()
-    mongo_client.close()
+    app.state.db_engine.dispose()
+    app.state.mongo_client.close()
 
 app = FastAPI(lifespan=lifespan)
 
@@ -75,7 +81,7 @@ class SearchRequest(BaseModel):
 
 
 @app.post("/check_interactions")
-def check_interactions(request: DrugListRequest):
+def check_interactions(request: DrugListRequest, db: Session = Depends(get_db)):
     """
     Endpoint analysing drug interactions in 'drug_list'.
     """
@@ -97,7 +103,7 @@ def check_interactions(request: DrugListRequest):
 
     storage_warning = None
     try:
-        save_drug_postgres(drug_name, description)
+        save_drug_postgres(db, drug_name, description)
     except StorageWarning as e:
         logger.warning(f"Storage warning (graceful degradation): {e}")
         storage_warning = str(e)
@@ -113,7 +119,7 @@ def check_interactions(request: DrugListRequest):
 
 
 @app.post("/save_article")
-def save_article(req: ArticleRequest):
+def save_article(req: ArticleRequest, request: Request):
     """
     Endpoint to save an article in MongoDB (collection 'articles').
     """
@@ -122,7 +128,7 @@ def save_article(req: ArticleRequest):
         return {"inserted_id": None, "error": "Blank article text"}
 
     try:
-        inserted_id = save_article_mongo(article_text)
+        inserted_id = save_article_mongo(request.app.state.mongo_client, article_text)
         return {"inserted_id": inserted_id, "error": None}
     except StorageWarning as e:
         logger.warning(f"Storage warning: {e}")
